@@ -1,3 +1,6 @@
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
 from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 import feedparser
@@ -6,6 +9,8 @@ import streamlit as st
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
 st.set_page_config(page_title="Commodity Alerts Sentiment Analyzer", layout="wide")
+
+DB_PATH = Path("commodity_alerts.db")
 
 RSS_FEEDS = {
     "feed_1": (
@@ -43,6 +48,18 @@ BEARISH_TERMS = {
     "slowdown": -1.2,
     "tariff": -1.1,
 }
+
+COLUMNS = [
+    "feed_source",
+    "published",
+    "title",
+    "link",
+    "vader_compound",
+    "domain_boost",
+    "final_score",
+    "sentiment",
+    "summary",
+]
 
 
 def clean_html(raw_html: str) -> str:
@@ -82,8 +99,32 @@ def classify_sentiment(compound_score: float) -> str:
     return "Neutral"
 
 
-@st.cache_data(ttl=600)
-def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
+def init_db(db_path: Path = DB_PATH) -> None:
+    """Create the alerts table if it does not already exist."""
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                feed_source TEXT,
+                published TEXT,
+                title TEXT,
+                link TEXT,
+                vader_compound REAL,
+                domain_boost REAL,
+                final_score REAL,
+                sentiment TEXT,
+                summary TEXT,
+                first_seen_utc TEXT,
+                UNIQUE(link, title)
+            )
+            """
+        )
+        conn.commit()
+
+
+def fetch_new_entries(feeds: dict[str, str]) -> pd.DataFrame:
+    """Fetch and score current RSS entries across all configured feeds."""
     analyzer = SentimentIntensityAnalyzer()
     rows = []
 
@@ -115,43 +156,99 @@ def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
                 "summary": summary,
             })
 
-    df = pd.DataFrame(rows)
+    df = pd.DataFrame(rows, columns=COLUMNS)
     if not df.empty:
-        # Remove duplicate articles appearing across both alert feeds
         df = df.drop_duplicates(subset=["link", "title"], keep="first").reset_index(
             drop=True
         )
-
     return df
+
+
+def save_and_load_history(
+    feeds: dict[str, str], db_path: Path = DB_PATH
+) -> tuple[pd.DataFrame, int]:
+    """Append new unique entries to SQLite and return the full historical DataFrame."""
+    init_db(db_path)
+    fresh_df = fetch_new_entries(feeds)
+    seen_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    inserted_count = 0
+    if not fresh_df.empty:
+        records = [
+            (
+                row["feed_source"],
+                row["published"],
+                row["title"],
+                row["link"],
+                float(row["vader_compound"]),
+                float(row["domain_boost"]),
+                float(row["final_score"]),
+                row["sentiment"],
+                row["summary"],
+                seen_at,
+            )
+            for _, row in fresh_df.iterrows()
+        ]
+        with sqlite3.connect(db_path) as conn:
+            before_changes = conn.total_changes
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO alerts (
+                    feed_source, published, title, link,
+                    vader_compound, domain_boost, final_score,
+                    sentiment, summary, first_seen_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                records,
+            )
+            conn.commit()
+            inserted_count = conn.total_changes - before_changes
+
+    with sqlite3.connect(db_path) as conn:
+        history_df = pd.read_sql_query(
+            """
+            SELECT
+                feed_source, published, title, link,
+                vader_compound, domain_boost, final_score,
+                sentiment, summary, first_seen_utc
+            FROM alerts
+            ORDER BY id DESC
+            """,
+            conn,
+        )
+
+    return history_df, inserted_count
 
 
 def main():
     st.title("Google Alerts Commodity Sentiment Analyzer")
 
-    if st.sidebar.button("Refresh Feeds"):
-        st.cache_data.clear()
+    if st.sidebar.button("Sync Feeds Now"):
+        st.rerun()
 
-    with st.spinner("Fetching and analyzing RSS feeds..."):
-        df = analyze_feeds(RSS_FEEDS)
+    with st.spinner("Syncing RSS feeds with SQLite database..."):
+        df, new_count = save_and_load_history(RSS_FEEDS)
+
+    st.sidebar.caption(f"Database file: `{DB_PATH.resolve()}`")
+    st.sidebar.success(f"Added {new_count} new item(s) this run.")
 
     if df.empty:
         st.error(
-            "No feed entries returned. Check network access or verify the RSS feed URLs."
+            "No feed entries returned and database is empty. Check network access or verify the RSS feed URLs."
         )
         return
 
     avg_score = df["final_score"].mean()
     overall_label = classify_sentiment(avg_score)
 
-    # Top-level metrics matching original CLI summary
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Unique Alert Items", f"{len(df)} (across {len(RSS_FEEDS)} feeds)")
-    col2.metric("Overall Average Sentiment Score", f"{avg_score:.4f}")
-    col3.metric("Overall Classification", overall_label)
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Total Stored Alert Items", len(df))
+    col2.metric("New Items Added This Run", new_count)
+    col3.metric("Overall Average Sentiment Score", f"{avg_score:.4f}")
+    col4.metric("Overall Classification", overall_label)
 
     st.divider()
 
-    # Summary breakdowns side-by-side
     left_col, right_col = st.columns(2)
 
     with left_col:
@@ -173,8 +270,7 @@ def main():
 
     st.divider()
 
-    # Interactive article table
-    st.subheader("Analyzed Alert Entries")
+    st.subheader("Historical Alert Entries")
     selected_sentiments = st.multiselect(
         "Filter by Sentiment",
         options=df["sentiment"].unique().tolist(),
