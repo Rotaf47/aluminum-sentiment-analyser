@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
-import shutil
+import html
 from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 import feedparser
 import pandas as pd
 from postgrest.exceptions import APIError
 import streamlit as st
+import streamlit.components.v1 as components
 from supabase import Client, create_client
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
@@ -50,6 +51,12 @@ BEARISH_TERMS = {
     "tariff": -1.1,
 }
 
+SENTIMENT_COLORS = {
+    "Oversupply / Positive": "#16a34a",
+    "Shortage / Negative": "#dc2626",
+    "Neutral": "#64748b",
+}
+
 
 def clean_html(raw_html: str) -> str:
     """Strip HTML markup from Google Alerts entries."""
@@ -86,6 +93,111 @@ def classify_sentiment(compound_score: float) -> str:
     if compound_score <= -0.05:
         return "Shortage / Negative"
     return "Neutral"
+
+
+def render_segmented_circle_stat(sentiment_counts: pd.DataFrame) -> None:
+    """Render a segmented ring/circle breakdown stat with counts and percentages."""
+    total = int(sentiment_counts["count"].sum())
+    if total <= 0:
+        return
+
+    segments = []
+    current_deg = 0.0
+    fallback_palette = ["#2563eb", "#d97706", "#0d9488", "#7c3aed"]
+
+    for idx, row in sentiment_counts.iterrows():
+        label = str(row["sentiment"])
+        count = int(row["count"])
+        pct = (count / total) * 100.0
+        sweep = (count / total) * 360.0
+        color = SENTIMENT_COLORS.get(
+            label, fallback_palette[idx % len(fallback_palette)]
+        )
+        start_deg = current_deg
+        end_deg = current_deg + sweep
+        current_deg = end_deg
+        segments.append({
+            "label": label,
+            "count": count,
+            "pct": pct,
+            "color": color,
+            "start": start_deg,
+            "end": end_deg,
+        })
+
+    # Build conic-gradient stops with thin gap separators between segments
+    gradient_parts = []
+    for seg in segments:
+        gap = min(1.5, (seg["end"] - seg["start"]) * 0.05)
+        seg_start = seg["start"]
+        seg_end = max(seg_start, seg["end"] - gap)
+        gradient_parts.append(f"{seg['color']} {seg_start:.2f}deg {seg_end:.2f}deg")
+        if gap > 0:
+            gradient_parts.append(
+                f"rgba(15, 23, 42, 0.25) {seg_end:.2f}deg {seg['end']:.2f}deg"
+            )
+
+    conic_css = ", ".join(gradient_parts)
+
+    legend_items_html = []
+    for seg in segments:
+        safe_label = html.escape(seg["label"])
+        legend_items_html.append(
+            f"""
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 10px;border-radius:8px;background:rgba(148,163,184,0.08);">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                    <span style="width:10px;height:10px;border-radius:999px;background:{seg['color']};flex-shrink:0;"></span>
+                    <span style="font-size:13px;font-weight:500;color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{safe_label}</span>
+                </div>
+                <div style="font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+                    <strong>{seg['count']}</strong>
+                    <span style="opacity:0.75;margin-left:4px;">({seg['pct']:.1f}%)</span>
+                </div>
+            </div>
+            """
+        )
+
+    widget_html = f"""
+    <div style="
+        display:flex;
+        align-items:center;
+        gap:24px;
+        padding:14px 16px;
+        border:1px solid rgba(148,163,184,0.22);
+        border-radius:12px;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color: inherit;
+    ">
+        <div style="position:relative;width:132px;height:132px;flex-shrink:0;">
+            <div style="
+                width:132px;
+                height:132px;
+                border-radius:50%;
+                background:conic-gradient({conic_css});
+                -webkit-mask:radial-gradient(farthest-side, transparent calc(100% - 18px), #000 calc(100% - 17px));
+                mask:radial-gradient(farthest-side, transparent calc(100% - 18px), #000 calc(100% - 17px));
+            "></div>
+            <div style="
+                position:absolute;
+                inset:0;
+                display:flex;
+                flex-direction:column;
+                align-items:center;
+                justify-content:center;
+                text-align:center;
+                pointer-events:none;
+            ">
+                <div style="font-size:22px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;">{total}</div>
+                <div style="font-size:10px;letter-spacing:0.06em;text-transform:uppercase;opacity:0.7;margin-top:2px;">Total</div>
+            </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;flex:1;min-width:160px;">
+            {''.join(legend_items_html)}
+        </div>
+    </div>
+    """
+
+    components.html(widget_html, height=172)
 
 
 def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
@@ -181,23 +293,6 @@ def load_history_from_supabase(client: Client) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def render_disk_space(path: str = "/") -> None:
-    """Display host disk usage metrics and progress bar."""
-    usage = shutil.disk_usage(path)
-    gib = 1024**3
-    total_gb = usage.total / gib
-    used_gb = usage.used / gib
-    free_gb = usage.free / gib
-    used_ratio = (usage.used / usage.total) if usage.total else 0.0
-
-    st.markdown("**Disk Space**")
-    d1, d2, d3 = st.columns(3)
-    d1.metric("Used", f"{used_gb:.2f} GB")
-    d2.metric("Free", f"{free_gb:.2f} GB")
-    d3.metric("Total", f"{total_gb:.2f} GB")
-    st.progress(min(max(used_ratio, 0.0), 1.0), text=f"{used_ratio * 100:.1f}% used")
-
-
 def main():
     st.title("Google Alerts Commodity Sentiment Analyzer")
 
@@ -258,7 +353,7 @@ def main():
         sentiment_counts = df["sentiment"].value_counts().reset_index()
         sentiment_counts.columns = ["sentiment", "count"]
         st.dataframe(sentiment_counts, use_container_width=True, hide_index=True)
-        render_disk_space("/")
+        render_segmented_circle_stat(sentiment_counts)
 
     st.divider()
 
