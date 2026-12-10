@@ -1,16 +1,15 @@
 from datetime import datetime, timezone
-from pathlib import Path
-import sqlite3
 from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 import feedparser
 import pandas as pd
 import streamlit as st
+from supabase import Client, create_client
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
 st.set_page_config(page_title="Commodity Alerts Sentiment Analyzer", layout="wide")
 
-DB_PATH = Path("commodity_alerts.db")
+TABLE_NAME = "commodity_alerts"
 
 RSS_FEEDS = {
     "feed_1": (
@@ -48,18 +47,6 @@ BEARISH_TERMS = {
     "slowdown": -1.2,
     "tariff": -1.1,
 }
-
-COLUMNS = [
-    "feed_source",
-    "published",
-    "title",
-    "link",
-    "vader_compound",
-    "domain_boost",
-    "final_score",
-    "sentiment",
-    "summary",
-]
 
 
 def clean_html(raw_html: str) -> str:
@@ -99,32 +86,7 @@ def classify_sentiment(compound_score: float) -> str:
     return "Neutral"
 
 
-def init_db(db_path: Path = DB_PATH) -> None:
-    """Create the alerts table if it does not already exist."""
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS alerts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                feed_source TEXT,
-                published TEXT,
-                title TEXT,
-                link TEXT,
-                vader_compound REAL,
-                domain_boost REAL,
-                final_score REAL,
-                sentiment TEXT,
-                summary TEXT,
-                first_seen_utc TEXT,
-                UNIQUE(link, title)
-            )
-            """
-        )
-        conn.commit()
-
-
-def fetch_new_entries(feeds: dict[str, str]) -> pd.DataFrame:
-    """Fetch and score current RSS entries across all configured feeds."""
+def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
     analyzer = SentimentIntensityAnalyzer()
     rows = []
 
@@ -156,96 +118,90 @@ def fetch_new_entries(feeds: dict[str, str]) -> pd.DataFrame:
                 "summary": summary,
             })
 
-    df = pd.DataFrame(rows, columns=COLUMNS)
+    df = pd.DataFrame(rows)
     if not df.empty:
+        # Remove duplicate articles appearing across both alert feeds
         df = df.drop_duplicates(subset=["link", "title"], keep="first").reset_index(
             drop=True
         )
+
     return df
 
 
-def save_and_load_history(
-    feeds: dict[str, str], db_path: Path = DB_PATH
-) -> tuple[pd.DataFrame, int]:
-    """Append new unique entries to SQLite and return the full historical DataFrame."""
-    init_db(db_path)
-    fresh_df = fetch_new_entries(feeds)
-    seen_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+@st.cache_resource
+def get_supabase_client() -> Client:
+    url = st.secrets["SUPABASE_URL"]
+    key = st.secrets["SUPABASE_KEY"]
+    return create_client(url, key)
 
-    inserted_count = 0
-    if not fresh_df.empty:
-        records = [
-            (
-                row["feed_source"],
-                row["published"],
-                row["title"],
-                row["link"],
-                float(row["vader_compound"]),
-                float(row["domain_boost"]),
-                float(row["final_score"]),
-                row["sentiment"],
-                row["summary"],
-                seen_at,
-            )
-            for _, row in fresh_df.iterrows()
-        ]
-        with sqlite3.connect(db_path) as conn:
-            before_changes = conn.total_changes
-            conn.executemany(
-                """
-                INSERT OR IGNORE INTO alerts (
-                    feed_source, published, title, link,
-                    vader_compound, domain_boost, final_score,
-                    sentiment, summary, first_seen_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                records,
-            )
-            conn.commit()
-            inserted_count = conn.total_changes - before_changes
 
-    with sqlite3.connect(db_path) as conn:
-        history_df = pd.read_sql_query(
-            """
-            SELECT
-                feed_source, published, title, link,
-                vader_compound, domain_boost, final_score,
-                sentiment, summary, first_seen_utc
-            FROM alerts
-            ORDER BY id DESC
-            """,
-            conn,
-        )
+def sync_to_supabase(client: Client, fresh_df: pd.DataFrame) -> int:
+    """Upsert fetched entries into Supabase and return count of processed rows."""
+    if fresh_df.empty:
+        return 0
 
-    return history_df, inserted_count
+    now_iso = datetime.now(timezone.utc).isoformat()
+    records = fresh_df.to_dict(orient="records")
+    for rec in records:
+        rec["last_seen_at"] = now_iso
+
+    client.table(TABLE_NAME).upsert(
+        records, on_conflict="link,title"
+    ).execute()
+    return len(records)
+
+
+def load_history_from_supabase(client: Client) -> pd.DataFrame:
+    """Fetch all accumulated records from Supabase."""
+    response = (
+        client.table(TABLE_NAME)
+        .select("*")
+        .order("last_seen_at", desc=True)
+        .execute()
+    )
+    rows = response.data or []
+    return pd.DataFrame(rows)
 
 
 def main():
     st.title("Google Alerts Commodity Sentiment Analyzer")
 
-    if st.sidebar.button("Sync Feeds Now"):
-        st.rerun()
+    if "SUPABASE_URL" not in st.secrets or "SUPABASE_KEY" not in st.secrets:
+        st.error(
+            "Missing SUPABASE_URL or SUPABASE_KEY in `.streamlit/secrets.toml`."
+        )
+        return
 
-    with st.spinner("Syncing RSS feeds with SQLite database..."):
-        df, new_count = save_and_load_history(RSS_FEEDS)
+    client = get_supabase_client()
 
-    st.sidebar.caption(f"Database file: `{DB_PATH.resolve()}`")
-    st.sidebar.success(f"Added {new_count} new item(s) this run.")
+    if st.sidebar.button("Fetch & Sync Now"):
+        st.session_state.pop("last_sync_count", None)
+
+    if "last_sync_count" not in st.session_state:
+        with st.spinner("Fetching RSS feeds and syncing to Supabase..."):
+            fresh_df = analyze_feeds(RSS_FEEDS)
+            st.session_state["last_sync_count"] = sync_to_supabase(client, fresh_df)
+
+    df = load_history_from_supabase(client)
 
     if df.empty:
-        st.error(
-            "No feed entries returned and database is empty. Check network access or verify the RSS feed URLs."
+        st.warning(
+            "No entries in Supabase yet. Check network access or verify the RSS feed URLs."
         )
         return
 
     avg_score = df["final_score"].mean()
     overall_label = classify_sentiment(avg_score)
 
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Total Stored Alert Items", len(df))
-    col2.metric("New Items Added This Run", new_count)
-    col3.metric("Overall Average Sentiment Score", f"{avg_score:.4f}")
-    col4.metric("Overall Classification", overall_label)
+    st.caption(
+        f"Latest run processed {st.session_state.get('last_sync_count', 0)} feed items; "
+        f"showing {len(df)} total historical records stored in Supabase."
+    )
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Stored Historical Items", f"{len(df)} (across {len(RSS_FEEDS)} feeds)")
+    col2.metric("Overall Average Sentiment Score", f"{avg_score:.4f}")
+    col3.metric("Overall Classification", overall_label)
 
     st.divider()
 
