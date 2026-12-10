@@ -3,6 +3,7 @@ from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 import feedparser
 import pandas as pd
+from postgrest.exceptions import APIError
 import streamlit as st
 from supabase import Client, create_client
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
@@ -145,20 +146,36 @@ def sync_to_supabase(client: Client, fresh_df: pd.DataFrame) -> int:
     for rec in records:
         rec["last_seen_at"] = now_iso
 
-    client.table(TABLE_NAME).upsert(
-        records, on_conflict="link,title"
-    ).execute()
+    try:
+        client.table(TABLE_NAME).upsert(
+            records, on_conflict="link,title"
+        ).execute()
+    except APIError as exc:
+        print(f"[Supabase Upsert APIError] {exc}")
+        st.error(
+            f"Supabase upsert failed: {exc}. "
+            "Verify `public.commodity_alerts` exists with `UNIQUE (link, title)` "
+            "and `SUPABASE_KEY` has permission to write."
+        )
+        return 0
+
     return len(records)
 
 
 def load_history_from_supabase(client: Client) -> pd.DataFrame:
     """Fetch all accumulated records from Supabase."""
-    response = (
-        client.table(TABLE_NAME)
-        .select("*")
-        .order("last_seen_at", desc=True)
-        .execute()
-    )
+    try:
+        response = (
+            client.table(TABLE_NAME)
+            .select("*")
+            .order("last_seen_at", desc=True)
+            .execute()
+        )
+    except APIError as exc:
+        print(f"[Supabase Select APIError] {exc}")
+        st.error(f"Supabase read failed: {exc}")
+        return pd.DataFrame()
+
     rows = response.data or []
     return pd.DataFrame(rows)
 
@@ -186,7 +203,8 @@ def main():
 
     if df.empty:
         st.warning(
-            "No entries in Supabase yet. Check network access or verify the RSS feed URLs."
+            "No entries in Supabase yet. Check network access, verify the RSS feed URLs, "
+            "or inspect the error message above."
         )
         return
 
