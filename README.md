@@ -1,1 +1,1 @@
-# aluminum_sentiment_analyser
+# aluminum-sentiment-analyser
