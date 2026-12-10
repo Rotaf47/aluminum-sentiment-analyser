@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import shutil
 from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 import feedparser
@@ -180,6 +181,23 @@ def load_history_from_supabase(client: Client) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def render_disk_space(path: str = "/") -> None:
+    """Display host disk usage metrics and progress bar."""
+    usage = shutil.disk_usage(path)
+    gib = 1024**3
+    total_gb = usage.total / gib
+    used_gb = usage.used / gib
+    free_gb = usage.free / gib
+    used_ratio = (usage.used / usage.total) if usage.total else 0.0
+
+    st.markdown("**Disk Space**")
+    d1, d2, d3 = st.columns(3)
+    d1.metric("Used", f"{used_gb:.2f} GB")
+    d2.metric("Free", f"{free_gb:.2f} GB")
+    d3.metric("Total", f"{total_gb:.2f} GB")
+    st.progress(min(max(used_ratio, 0.0), 1.0), text=f"{used_ratio * 100:.1f}% used")
+
+
 def main():
     st.title("Google Alerts Commodity Sentiment Analyzer")
 
@@ -240,7 +258,7 @@ def main():
         sentiment_counts = df["sentiment"].value_counts().reset_index()
         sentiment_counts.columns = ["sentiment", "count"]
         st.dataframe(sentiment_counts, use_container_width=True, hide_index=True)
-        st.bar_chart(sentiment_counts.set_index("sentiment"))
+        render_disk_space("/")
 
     st.divider()
 
