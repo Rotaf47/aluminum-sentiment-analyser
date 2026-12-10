@@ -1,0 +1,5 @@
+feedparser
+vaderSentiment
+beautifulsoup4
+pandas
+matplotlib
