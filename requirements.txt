@@ -1,5 +1,6 @@
 streamlit
-feedparser
 beautifulsoup4
+feedparser
 pandas
 vaderSentiment
+supabase
