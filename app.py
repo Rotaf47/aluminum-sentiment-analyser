@@ -43,38 +43,48 @@ RELEVANT_METAL_TERMS = (
     "aluminium",
     "alumina",
     "smelter",
+    "smelters",
     "bauxite",
     "lme",
+    "mill",
+    "ingot",
+    "billet",
+    "extrusion",
 )
 
 # Positive = Shortage / tight supply / falling inventories
 SHORTAGE_POSITIVE_TERMS = {
     "shortage": 2.4,
     "deficit": 2.2,
-    "tight supply": 2.2,
-    "supply crunch": 2.2,
-    "squeeze": 2.0,
-    "squeezed": 2.0,
-    "smelter cut": 2.2,
-    "production cut": 2.0,
-    "output cut": 2.0,
-    "curb": 1.5,
-    "curbs": 1.5,
-    "disruption": 1.6,
+    "tight supply": 2.4,
+    "supply crunch": 2.4,
+    "squeeze": 2.2,
+    "squeezed": 2.2,
+    "backwardation": 1.8,
+    "smelter cut": 2.4,
+    "production cut": 2.2,
+    "production cuts": 2.2,
+    "output cut": 2.2,
+    "output cuts": 2.2,
+    "curb": 1.6,
+    "curbs": 1.6,
+    "disruption": 1.8,
+    "disruptions": 1.8,
     "outage": 1.8,
     "force majeure": 2.2,
-    "low inventories": 1.8,
-    "falling inventories": 1.8,
-    "stockpile decline": 1.8,
-    "decline in stockpiles": 1.8,
+    "low inventories": 2.0,
+    "falling inventories": 2.0,
+    "stockpile decline": 2.0,
+    "decline in stockpiles": 2.0,
     "surge": 0.8,
     "soar": 0.8,
     "rally": 0.8,
 }
 
-# Negative = Oversupply / rising output / new capacity
+# Negative = Oversupply / rising output / new capacity / restarts
 OVERSUPPLY_NEGATIVE_TERMS = {
     "oversupply": -2.4,
+    "oversupplied": -2.4,
     "surplus": -2.2,
     "glut": -2.4,
     "excess supply": -2.2,
@@ -90,11 +100,22 @@ OVERSUPPLY_NEGATIVE_TERMS = {
     "ramp up": -1.6,
     "capacity expansion": -1.8,
     "smelter restart": -1.8,
-    "restarts": -1.4,
+    "smelter restarts": -1.8,
+    "restarts": -1.5,
+    "restoration": -1.4,
     "weak demand": -1.5,
     "slowdown": -1.2,
 }
 
+# Non-metal shortages to ignore (score = 0, not oversupply)
+IGNORED_SHORTAGES = (
+    "verifier shortage",
+    "labor shortage",
+    "worker shortage",
+    "staff shortage",
+)
+
+# Phrases that actively reverse a shortage claim into neutral/oversupply
 SHORTAGE_NEGATIONS = (
     "no shortage",
     "not a shortage",
@@ -103,9 +124,6 @@ SHORTAGE_NEGATIONS = (
     "eases shortage",
     "easing shortage",
     "alleviates shortage",
-    "verifier shortage",
-    "labor shortage",
-    "worker shortage",
     "amid oversupply",
     "amid surplus",
 )
@@ -140,19 +158,23 @@ def _contains_term(text: str, term: str) -> bool:
 
 
 def score_commodity_bias(title: str, summary: str) -> float:
-    """Compute domain adjustment (-0.75 to +0.75), weighting title 2x over summary."""
+    """Compute domain adjustment (-0.75 to +0.75), weighting title 3x over summary."""
     title_clean = " ".join(title.lower().split())
     summary_clean = " ".join(summary.lower().split())
     combined = f"{title_clean}. {summary_clean}"
 
-    # Ignore off-topic items without relevant aluminum/alumina/smelter/LME context
+    # Ignore off-topic items without relevant aluminum/alumina/smelter/mill/LME context
     if not any(_contains_term(combined, metal) for metal in RELEVANT_METAL_TERMS):
+        return 0.0
+
+    # Ignore non-supply shortages like "CBAM verifier shortage"
+    if any(phrase in combined for phrase in IGNORED_SHORTAGES):
         return 0.0
 
     has_negated_shortage = any(phrase in combined for phrase in SHORTAGE_NEGATIONS)
     raw_adjustment = 0.0
 
-    for text_part, part_weight in ((title_clean, 2.0), (summary_clean, 1.0)):
+    for text_part, part_weight in ((title_clean, 3.0), (summary_clean, 0.75)):
         for term, weight in SHORTAGE_POSITIVE_TERMS.items():
             if _contains_term(text_part, term):
                 if (
@@ -167,10 +189,10 @@ def score_commodity_bias(title: str, summary: str) -> float:
             if _contains_term(text_part, term):
                 raw_adjustment += weight * part_weight
 
-    if "to ease" in combined or "to a surplus" in combined:
+    if "to ease" in title_clean or "to a surplus" in combined:
         raw_adjustment -= 2.5
 
-    scaled = raw_adjustment * 0.15
+    scaled = raw_adjustment * 0.12
     return max(-0.75, min(0.75, scaled))
 
 
@@ -194,7 +216,8 @@ def score_article(analyzer: SentimentIntensityAnalyzer, title: str, summary: str
     if abs(domain_boost) < 0.05:
         adjusted_score = 0.0
     else:
-        adjusted_score = max(-1.0, min(1.0, (0.25 * vader_compound) + domain_boost))
+        # Keep VADER as a minor tie-breaker so it never flips a clear domain signal
+        adjusted_score = max(-1.0, min(1.0, (0.15 * vader_compound) + domain_boost))
 
     return {
         "vader_compound": round(vader_compound, 4),
