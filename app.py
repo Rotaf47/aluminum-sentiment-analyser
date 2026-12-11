@@ -102,9 +102,9 @@ def score_commodity_bias(text: str) -> float:
 
 def classify_sentiment(compound_score: float) -> str:
     if compound_score >= 0.05:
-        return "Oversupply / Positive"
+        return "Oversupply / Negative"
     if compound_score <= -0.05:
-        return "Shortage / Negative"
+        return "Shortage / Positive"
     return "Neutral"
 
 
