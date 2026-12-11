@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import html
+import re
 from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 import feedparser
@@ -26,37 +27,47 @@ RSS_FEEDS = {
     ),
 }
 
-# Commodity-specific price direction cues (adjust weights as needed)
-BULLISH_TERMS = {
-    "surge": 1.5,
-    "soar": 1.5,
-    "rally": 1.5,
-    "rebound": 1.2,
+# Positive for aluminum prices (tighter supply / stronger demand)
+SHORTAGE_POSITIVE_TERMS = {
     "shortage": 1.6,
+    "shortages": 1.6,
     "deficit": 1.5,
     "tight supply": 1.5,
+    "supply crunch": 1.6,
+    "supply squeeze": 1.5,
     "smelter cut": 1.6,
-    "curb": 1.2,
+    "smelter cuts": 1.6,
+    "production cut": 1.5,
+    "production cuts": 1.5,
+    "outage": 1.4,
+    "surge": 1.4,
+    "soar": 1.4,
+    "rally": 1.4,
+    "rebound": 1.2,
+    "curb": 1.1,
     "demand rise": 1.2,
 }
 
-BEARISH_TERMS = {
+# Negative for aluminum prices (oversupply / surplus / weaker demand)
+OVERSUPPLY_NEGATIVE_TERMS = {
+    "oversupply": -1.6,
+    "over-supply": -1.6,
+    "surplus": -1.5,
+    "glut": -1.6,
+    "excess supply": -1.5,
+    "weak demand": -1.5,
     "plunge": -1.6,
     "slump": -1.5,
     "tumble": -1.5,
     "drop": -1.0,
     "fall": -1.0,
-    "oversupply": -1.5,
-    "surplus": -1.4,
-    "glut": -1.6,
-    "weak demand": -1.5,
     "slowdown": -1.2,
     "tariff": -1.1,
 }
 
 SENTIMENT_COLORS = {
-    "Oversupply / Positive": "#16a34a",
-    "Shortage / Negative": "#dc2626",
+    "Shortage / Positive": "#16a34a",
+    "Oversupply / Negative": "#dc2626",
     "Neutral": "#64748b",
 }
 
@@ -77,24 +88,29 @@ def unwrap_google_url(url: str) -> str:
     return target[0] if target else url
 
 
+def _contains_term(text: str, term: str) -> bool:
+    pattern = r"\b" + r"\s+".join(re.escape(part) for part in term.split()) + r"\b"
+    return re.search(pattern, text) is not None
+
+
 def score_commodity_bias(text: str) -> float:
-    """Compute a small domain adjustment (-0.35 to +0.35) for aluminum price tone."""
+    """Compute a domain adjustment (-0.35 to +0.35) for aluminum price direction."""
     lowered = text.lower()
     raw_adjustment = 0.0
-    for term, weight in BULLISH_TERMS.items():
-        if term in lowered:
+    for term, weight in SHORTAGE_POSITIVE_TERMS.items():
+        if _contains_term(lowered, term):
             raw_adjustment += weight * 0.1
-    for term, weight in BEARISH_TERMS.items():
-        if term in lowered:
+    for term, weight in OVERSUPPLY_NEGATIVE_TERMS.items():
+        if _contains_term(lowered, term):
             raw_adjustment += weight * 0.1
     return max(-0.35, min(0.35, raw_adjustment))
 
 
 def classify_sentiment(compound_score: float) -> str:
     if compound_score >= 0.05:
-        return "Oversupply / Positive"
+        return "Shortage / Positive"
     if compound_score <= -0.05:
-        return "Shortage / Negative"
+        return "Oversupply / Negative"
     return "Neutral"
 
 
@@ -128,7 +144,6 @@ def render_segmented_circle_stat(sentiment_counts: pd.DataFrame) -> None:
             "end": end_deg,
         })
 
-    # Build conic-gradient stops with thin gap separators between segments
     gradient_parts = []
     for seg in segments:
         gap = min(1.5, (seg["end"] - seg["start"]) * 0.05)
@@ -240,7 +255,6 @@ def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
 
     df = pd.DataFrame(rows)
     if not df.empty:
-        # Remove duplicate articles appearing across alert feeds
         df = df.drop_duplicates(subset=["link", "title"], keep="first").reset_index(
             drop=True
         )
