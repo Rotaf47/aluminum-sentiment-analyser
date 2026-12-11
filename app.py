@@ -45,6 +45,7 @@ RELEVANT_METAL_TERMS = (
     "smelter",
     "bauxite",
     "lme",
+    "mill",
 )
 
 # Positive = Shortage / tight supply / falling inventories
@@ -118,10 +119,14 @@ SENTIMENT_COLORS = {
 
 
 def clean_html(raw_html: str) -> str:
-    """Strip HTML markup from Google Alerts entries."""
+    """Strip HTML markup and trailing Google Alerts sidebar snippets."""
     if not raw_html:
         return ""
-    return BeautifulSoup(raw_html, "html.parser").get_text(" ", strip=True)
+    text = BeautifulSoup(raw_html, "html.parser").get_text(" ", strip=True)
+    text = re.split(
+        r"\bMore analyses\b|\b\d+\s+(?:hour|day|minute)s?\s+ago\b", text
+    )[0]
+    return " ".join(text.split()).strip()
 
 
 def unwrap_google_url(url: str) -> str:
@@ -141,11 +146,11 @@ def _contains_term(text: str, term: str) -> bool:
 
 def score_commodity_bias(title: str, summary: str) -> float:
     """Compute domain adjustment (-0.75 to +0.75), weighting title 2x over summary."""
-    title_clean = " ".join(title.lower().split())
-    summary_clean = " ".join(summary.lower().split())
+    title_clean = clean_html(title).lower()
+    summary_clean = clean_html(summary).lower()
     combined = f"{title_clean}. {summary_clean}"
 
-    # Ignore off-topic items without relevant aluminum/alumina/smelter/LME context
+    # Ignore off-topic items without relevant aluminum/alumina/smelter/mill/LME context
     if not any(_contains_term(combined, metal) for metal in RELEVANT_METAL_TERMS):
         return 0.0
 
@@ -159,9 +164,8 @@ def score_commodity_bias(title: str, summary: str) -> float:
                     term in ("shortage", "deficit", "tight supply", "supply crunch")
                     and has_negated_shortage
                 ):
-                    raw_adjustment -= 1.2 * part_weight
-                else:
-                    raw_adjustment += weight * part_weight
+                    continue
+                raw_adjustment += weight * part_weight
 
         for term, weight in OVERSUPPLY_NEGATIVE_TERMS.items():
             if _contains_term(text_part, term):
@@ -194,7 +198,7 @@ def score_article(analyzer: SentimentIntensityAnalyzer, title: str, summary: str
     if abs(domain_boost) < 0.05:
         adjusted_score = 0.0
     else:
-        adjusted_score = max(-1.0, min(1.0, (0.25 * vader_compound) + domain_boost))
+        adjusted_score = max(-1.0, min(1.0, (0.10 * vader_compound) + domain_boost))
 
     return {
         "vader_compound": round(vader_compound, 4),
