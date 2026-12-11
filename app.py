@@ -29,13 +29,10 @@ DISPLAY_COLUMNS = [
 
 RSS_FEEDS = {
     "feed_1": (
-        "https://www.google.com/alerts/feeds/11540807214122970254/14309132423426682872"
+        "https://www.google.com/alerts/feeds/11540807214122970254/4048384204505118009"
     ),
     "feed_2": (
-        "https://www.google.com/alerts/feeds/11540807214122970254/3286269799739039044"
-    ),
-    "feed_3": (
-        "https://www.google.com/alerts/feeds/11540807214122970254/5817282346376961884"
+        "https://www.google.com/alerts/feeds/11540807214122970254/6929968301746337878"
     ),
 }
 
