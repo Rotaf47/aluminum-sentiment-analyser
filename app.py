@@ -19,7 +19,7 @@ RSS_FEEDS = {
         "https://www.google.com/alerts/feeds/11540807214122970254/3286269799739039044"
     ),
     "feed_2": (
-        "https://www.google.com/alerts/feeds/11540807214122970254/4789062299725481699"
+        "https://www.google.com/alerts/feeds/11540807214122970254/14309132423426682872"
     ),
 }
 
