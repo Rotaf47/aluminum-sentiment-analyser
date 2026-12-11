@@ -14,6 +14,19 @@ st.set_page_config(page_title="Commodity Alerts Sentiment Analyzer", layout="wid
 
 TABLE_NAME = "commodity_alerts"
 
+DISPLAY_COLUMNS = [
+    "published",
+    "feed_source",
+    "title",
+    "sentiment",
+    "final_score",
+    "vader_compound",
+    "domain_boost",
+    "link",
+    "summary",
+    "last_seen_at",
+]
+
 RSS_FEEDS = {
     "feed_1": (
         "https://www.google.com/alerts/feeds/11540807214122970254/14309132423426682872"
@@ -282,11 +295,12 @@ def sync_to_supabase(client: Client, fresh_df: pd.DataFrame) -> int:
 
 
 def load_history_from_supabase(client: Client) -> pd.DataFrame:
-    """Fetch all accumulated records from Supabase."""
+    """Fetch accumulated records from Supabase without exposing raw primary keys."""
+    select_cols = ", ".join(DISPLAY_COLUMNS)
     try:
         response = (
             client.table(TABLE_NAME)
-            .select("*")
+            .select(select_cols)
             .order("last_seen_at", desc=True)
             .execute()
         )
@@ -370,17 +384,25 @@ def main():
         default=df["sentiment"].unique().tolist(),
     )
 
-    filtered_df = df[df["sentiment"].isin(selected_sentiments)]
+    visible_cols = [c for c in DISPLAY_COLUMNS if c in df.columns]
+    filtered_df = df[df["sentiment"].isin(selected_sentiments)][visible_cols]
 
     st.dataframe(
         filtered_df,
         use_container_width=True,
         hide_index=True,
         column_config={
-            "link": st.column_config.LinkColumn("Article Link", display_text="Open"),
+            "id": None,
+            "published": st.column_config.TextColumn("Published"),
+            "feed_source": st.column_config.TextColumn("Feed Source"),
+            "title": st.column_config.TextColumn("Headline"),
+            "sentiment": st.column_config.TextColumn("Sentiment"),
             "final_score": st.column_config.NumberColumn("Final Score", format="%.4f"),
             "vader_compound": st.column_config.NumberColumn("VADER", format="%.4f"),
             "domain_boost": st.column_config.NumberColumn("Domain Boost", format="%.4f"),
+            "link": st.column_config.LinkColumn("Article Link", display_text="Open"),
+            "summary": st.column_config.TextColumn("Summary"),
+            "last_seen_at": st.column_config.TextColumn("Last Seen (UTC)"),
         },
     )
 
