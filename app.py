@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import html
 from urllib.parse import parse_qs, urlsplit
+
 from bs4 import BeautifulSoup
 import feedparser
 import pandas as pd
@@ -36,37 +37,63 @@ RSS_FEEDS = {
     ),
 }
 
-# Commodity-specific price direction cues (adjust weights as needed)
-BULLISH_TERMS = {
-    "surge": 1.5,
-    "soar": 1.5,
-    "rally": 1.5,
-    "rebound": 1.2,
-    "shortage": 1.6,
-    "deficit": 1.5,
-    "tight supply": 1.5,
-    "smelter cut": 1.6,
-    "curb": 1.2,
-    "demand rise": 1.2,
+# Positive = Shortage / tight supply (bullish for a shortage signal)
+SHORTAGE_POSITIVE_TERMS = {
+    "shortage": 2.2,
+    "deficit": 2.0,
+    "tight supply": 2.0,
+    "supply crunch": 2.0,
+    "smelter cut": 2.0,
+    "production cut": 1.8,
+    "output cut": 1.8,
+    "curb": 1.4,
+    "disruption": 1.5,
+    "outage": 1.6,
+    "force majeure": 2.0,
+    "surge": 1.0,
+    "soar": 1.0,
+    "rally": 1.0,
+    "rebound": 0.9,
 }
 
-BEARISH_TERMS = {
-    "plunge": -1.6,
-    "slump": -1.5,
-    "tumble": -1.5,
-    "drop": -1.0,
-    "fall": -1.0,
-    "oversupply": -1.5,
-    "surplus": -1.4,
-    "glut": -1.6,
-    "weak demand": -1.5,
+# Negative = Oversupply / rising supply (bearish for a shortage signal)
+OVERSUPPLY_NEGATIVE_TERMS = {
+    "oversupply": -2.2,
+    "surplus": -2.0,
+    "glut": -2.2,
+    "excess supply": -2.2,
+    "rising supply": -1.8,
+    "supply rises": -1.8,
+    "higher output": -1.6,
+    "output rises": -1.6,
+    "output surges": -1.8,
+    "production rises": -1.6,
+    "capacity expansion": -1.5,
+    "smelter restart": -1.5,
+    "restarts": -1.2,
+    "weak demand": -1.4,
     "slowdown": -1.2,
-    "tariff": -1.1,
+    "plunge": -1.2,
+    "slump": -1.2,
+    "tumble": -1.2,
 }
+
+# Phrases that negate a shortage headline so it is not treated as a positive shortage
+SHORTAGE_NEGATIONS = (
+    "no shortage",
+    "not a shortage",
+    "averts shortage",
+    "avoids shortage",
+    "eases shortage",
+    "easing shortage",
+    "alleviates shortage",
+    "amid oversupply",
+    "amid surplus",
+)
 
 SENTIMENT_COLORS = {
-    "Oversupply / Positive": "#16a34a",
-    "Shortage / Negative": "#dc2626",
+    "Shortage / Positive": "#16a34a",
+    "Oversupply / Negative": "#dc2626",
     "Neutral": "#64748b",
 }
 
@@ -88,24 +115,53 @@ def unwrap_google_url(url: str) -> str:
 
 
 def score_commodity_bias(text: str) -> float:
-    """Compute a small domain adjustment (-0.35 to +0.35) for aluminum price tone."""
-    lowered = text.lower()
+    """Compute a domain adjustment (-0.65 to +0.65) for aluminum shortage vs. oversupply."""
+    lowered = " ".join(text.lower().split())
+    has_negated_shortage = any(phrase in lowered for phrase in SHORTAGE_NEGATIONS)
+
     raw_adjustment = 0.0
-    for term, weight in BULLISH_TERMS.items():
+
+    for term, weight in SHORTAGE_POSITIVE_TERMS.items():
         if term in lowered:
-            raw_adjustment += weight * 0.1
-    for term, weight in BEARISH_TERMS.items():
+            if (
+                term in ("shortage", "deficit", "tight supply", "supply crunch")
+                and has_negated_shortage
+            ):
+                raw_adjustment -= 1.2
+            else:
+                raw_adjustment += weight
+
+    for term, weight in OVERSUPPLY_NEGATIVE_TERMS.items():
         if term in lowered:
-            raw_adjustment += weight * 0.1
-    return max(-0.35, min(0.35, raw_adjustment))
+            raw_adjustment += weight
+
+    scaled = raw_adjustment * 0.25
+    return max(-0.65, min(0.65, scaled))
 
 
-def classify_sentiment(compound_score: float) -> str:
-    if compound_score >= 0.05:
-        return "Oversupply / Negative"
-    if compound_score <= -0.05:
+def classify_sentiment(score: float) -> str:
+    if score >= 0.05:
         return "Shortage / Positive"
+    if score <= -0.05:
+        return "Oversupply / Negative"
     return "Neutral"
+
+
+def score_article(analyzer: SentimentIntensityAnalyzer, title: str, summary: str) -> dict:
+    """Calculate VADER score, domain boost, final score, and sentiment label."""
+    combined_text = f"{title}. {summary}".strip()
+    vader_compound = analyzer.polarity_scores(combined_text)["compound"]
+    domain_boost = score_commodity_bias(combined_text)
+
+    # Give domain supply-demand cues higher priority than generic VADER tone
+    adjusted_score = max(-1.0, min(1.0, (0.35 * vader_compound) + domain_boost))
+
+    return {
+        "vader_compound": round(vader_compound, 4),
+        "domain_boost": round(domain_boost, 4),
+        "final_score": round(adjusted_score, 4),
+        "sentiment": classify_sentiment(adjusted_score),
+    }
 
 
 def render_segmented_circle_stat(sentiment_counts: pd.DataFrame) -> None:
@@ -138,7 +194,6 @@ def render_segmented_circle_stat(sentiment_counts: pd.DataFrame) -> None:
             "end": end_deg,
         })
 
-    # Build conic-gradient stops with thin gap separators between segments
     gradient_parts = []
     for seg in segments:
         gap = min(1.5, (seg["end"] - seg["start"]) * 0.05)
@@ -228,29 +283,19 @@ def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
             title = clean_html(entry.get("title", ""))
             summary = clean_html(entry.get("summary", ""))
             clean_link = unwrap_google_url(entry.get("link", ""))
-            combined_text = f"{title}. {summary}".strip()
-
-            vader_scores = analyzer.polarity_scores(combined_text)
-            domain_boost = score_commodity_bias(combined_text)
-            adjusted_score = max(
-                -1.0, min(1.0, vader_scores["compound"] + domain_boost)
-            )
+            scores = score_article(analyzer, title, summary)
 
             rows.append({
                 "feed_source": feed_label,
                 "published": entry.get("published", ""),
                 "title": title,
                 "link": clean_link,
-                "vader_compound": round(vader_scores["compound"], 4),
-                "domain_boost": round(domain_boost, 4),
-                "final_score": round(adjusted_score, 4),
-                "sentiment": classify_sentiment(adjusted_score),
+                **scores,
                 "summary": summary,
             })
 
     df = pd.DataFrame(rows)
     if not df.empty:
-        # Remove duplicate articles appearing across alert feeds
         df = df.drop_duplicates(subset=["link", "title"], keep="first").reset_index(
             drop=True
         )
@@ -310,6 +355,42 @@ def load_history_from_supabase(client: Client) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def rescore_existing_records(client: Client, history_df: pd.DataFrame) -> int:
+    """Recompute sentiment scores for historical rows stored in Supabase."""
+    if history_df.empty:
+        return 0
+
+    analyzer = SentimentIntensityAnalyzer()
+    updated_records = []
+
+    for _, row in history_df.iterrows():
+        scores = score_article(
+            analyzer,
+            str(row.get("title", "")),
+            str(row.get("summary", "")),
+        )
+        updated_records.append({
+            "published": row.get("published", ""),
+            "feed_source": row.get("feed_source", ""),
+            "title": row.get("title", ""),
+            "link": row.get("link", ""),
+            "summary": row.get("summary", ""),
+            "last_seen_at": row.get("last_seen_at"),
+            **scores,
+        })
+
+    try:
+        client.table(TABLE_NAME).upsert(
+            updated_records, on_conflict="link,title"
+        ).execute()
+    except APIError as exc:
+        print(f"[Supabase Rescore Upsert APIError] {exc}")
+        st.error(f"Failed to re-score existing records: {exc}")
+        return 0
+
+    return len(updated_records)
+
+
 def main():
     st.title("Google Alerts Commodity Sentiment Analyzer")
 
@@ -330,6 +411,13 @@ def main():
             st.session_state["last_sync_count"] = sync_to_supabase(client, fresh_df)
 
     df = load_history_from_supabase(client)
+
+    if st.sidebar.button("Re-score Historical Records"):
+        with st.spinner("Re-scoring existing Supabase records..."):
+            rescored_count = rescore_existing_records(client, df)
+            if rescored_count > 0:
+                st.sidebar.success(f"Re-scored {rescored_count} records.")
+                df = load_history_from_supabase(client)
 
     if df.empty:
         st.warning(
