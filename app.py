@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import html
+import re
 from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
@@ -37,48 +38,63 @@ RSS_FEEDS = {
     ),
 }
 
-# Positive = Shortage / tight supply (bullish for a shortage signal)
+RELEVANT_METAL_TERMS = (
+    "aluminum",
+    "aluminium",
+    "alumina",
+    "smelter",
+    "bauxite",
+    "lme",
+)
+
+# Positive = Shortage / tight supply / falling inventories
 SHORTAGE_POSITIVE_TERMS = {
-    "shortage": 2.2,
-    "deficit": 2.0,
-    "tight supply": 2.0,
-    "supply crunch": 2.0,
-    "smelter cut": 2.0,
-    "production cut": 1.8,
-    "output cut": 1.8,
-    "curb": 1.4,
-    "disruption": 1.5,
-    "outage": 1.6,
-    "force majeure": 2.0,
-    "surge": 1.0,
-    "soar": 1.0,
-    "rally": 1.0,
-    "rebound": 0.9,
+    "shortage": 2.4,
+    "deficit": 2.2,
+    "tight supply": 2.2,
+    "supply crunch": 2.2,
+    "squeeze": 2.0,
+    "squeezed": 2.0,
+    "smelter cut": 2.2,
+    "production cut": 2.0,
+    "output cut": 2.0,
+    "curb": 1.5,
+    "curbs": 1.5,
+    "disruption": 1.6,
+    "outage": 1.8,
+    "force majeure": 2.2,
+    "low inventories": 1.8,
+    "falling inventories": 1.8,
+    "stockpile decline": 1.8,
+    "decline in stockpiles": 1.8,
+    "surge": 0.8,
+    "soar": 0.8,
+    "rally": 0.8,
 }
 
-# Negative = Oversupply / rising supply (bearish for a shortage signal)
+# Negative = Oversupply / rising output / new capacity
 OVERSUPPLY_NEGATIVE_TERMS = {
-    "oversupply": -2.2,
-    "surplus": -2.0,
-    "glut": -2.2,
+    "oversupply": -2.4,
+    "surplus": -2.2,
+    "glut": -2.4,
     "excess supply": -2.2,
-    "rising supply": -1.8,
-    "supply rises": -1.8,
-    "higher output": -1.6,
-    "output rises": -1.6,
-    "output surges": -1.8,
-    "production rises": -1.6,
-    "capacity expansion": -1.5,
-    "smelter restart": -1.5,
-    "restarts": -1.2,
-    "weak demand": -1.4,
+    "rising supply": -2.0,
+    "supply rises": -2.0,
+    "output growth": -2.0,
+    "higher output": -1.8,
+    "output rises": -1.8,
+    "output surges": -2.0,
+    "production growth": -1.8,
+    "production rises": -1.8,
+    "ramps up": -1.6,
+    "ramp up": -1.6,
+    "capacity expansion": -1.8,
+    "smelter restart": -1.8,
+    "restarts": -1.4,
+    "weak demand": -1.5,
     "slowdown": -1.2,
-    "plunge": -1.2,
-    "slump": -1.2,
-    "tumble": -1.2,
 }
 
-# Phrases that negate a shortage headline so it is not treated as a positive shortage
 SHORTAGE_NEGATIONS = (
     "no shortage",
     "not a shortage",
@@ -87,6 +103,9 @@ SHORTAGE_NEGATIONS = (
     "eases shortage",
     "easing shortage",
     "alleviates shortage",
+    "verifier shortage",
+    "labor shortage",
+    "worker shortage",
     "amid oversupply",
     "amid surplus",
 )
@@ -114,32 +133,51 @@ def unwrap_google_url(url: str) -> str:
     return target[0] if target else url
 
 
-def score_commodity_bias(text: str) -> float:
-    """Compute a domain adjustment (-0.65 to +0.65) for aluminum shortage vs. oversupply."""
-    lowered = " ".join(text.lower().split())
-    has_negated_shortage = any(phrase in lowered for phrase in SHORTAGE_NEGATIONS)
+def _contains_term(text: str, term: str) -> bool:
+    """Match whole words/phrases so substrings like 'curb' don't match 'curbside'."""
+    pattern = r"\b" + re.escape(term) + r"\b"
+    return re.search(pattern, text) is not None
 
+
+def score_commodity_bias(title: str, summary: str) -> float:
+    """Compute domain adjustment (-0.75 to +0.75), weighting title 2x over summary."""
+    title_clean = " ".join(title.lower().split())
+    summary_clean = " ".join(summary.lower().split())
+    combined = f"{title_clean}. {summary_clean}"
+
+    # Ignore off-topic items without relevant aluminum/alumina/smelter/LME context
+    if not any(_contains_term(combined, metal) for metal in RELEVANT_METAL_TERMS):
+        return 0.0
+
+    has_negated_shortage = any(phrase in combined for phrase in SHORTAGE_NEGATIONS)
     raw_adjustment = 0.0
 
-    for term, weight in SHORTAGE_POSITIVE_TERMS.items():
-        if term in lowered:
-            if (
-                term in ("shortage", "deficit", "tight supply", "supply crunch")
-                and has_negated_shortage
-            ):
-                raw_adjustment -= 1.2
-            else:
-                raw_adjustment += weight
+    for text_part, part_weight in ((title_clean, 2.0), (summary_clean, 1.0)):
+        for term, weight in SHORTAGE_POSITIVE_TERMS.items():
+            if _contains_term(text_part, term):
+                if (
+                    term in ("shortage", "deficit", "tight supply", "supply crunch")
+                    and has_negated_shortage
+                ):
+                    raw_adjustment -= 1.2 * part_weight
+                else:
+                    raw_adjustment += weight * part_weight
 
-    for term, weight in OVERSUPPLY_NEGATIVE_TERMS.items():
-        if term in lowered:
-            raw_adjustment += weight
+        for term, weight in OVERSUPPLY_NEGATIVE_TERMS.items():
+            if _contains_term(text_part, term):
+                raw_adjustment += weight * part_weight
 
-    scaled = raw_adjustment * 0.25
-    return max(-0.65, min(0.65, scaled))
+    if "to ease" in combined or "to a surplus" in combined:
+        raw_adjustment -= 2.5
+
+    scaled = raw_adjustment * 0.15
+    return max(-0.75, min(0.75, scaled))
 
 
-def classify_sentiment(score: float) -> str:
+def classify_sentiment(score: float, domain_boost: float | None = None) -> str:
+    # Keep entries without a clear supply/demand signal Neutral
+    if domain_boost is not None and abs(domain_boost) < 0.05:
+        return "Neutral"
     if score >= 0.05:
         return "Shortage / Positive"
     if score <= -0.05:
@@ -151,16 +189,18 @@ def score_article(analyzer: SentimentIntensityAnalyzer, title: str, summary: str
     """Calculate VADER score, domain boost, final score, and sentiment label."""
     combined_text = f"{title}. {summary}".strip()
     vader_compound = analyzer.polarity_scores(combined_text)["compound"]
-    domain_boost = score_commodity_bias(combined_text)
+    domain_boost = score_commodity_bias(title, summary)
 
-    # Give domain supply-demand cues higher priority than generic VADER tone
-    adjusted_score = max(-1.0, min(1.0, (0.35 * vader_compound) + domain_boost))
+    if abs(domain_boost) < 0.05:
+        adjusted_score = 0.0
+    else:
+        adjusted_score = max(-1.0, min(1.0, (0.25 * vader_compound) + domain_boost))
 
     return {
         "vader_compound": round(vader_compound, 4),
         "domain_boost": round(domain_boost, 4),
         "final_score": round(adjusted_score, 4),
-        "sentiment": classify_sentiment(adjusted_score),
+        "sentiment": classify_sentiment(adjusted_score, domain_boost),
     }
 
 
