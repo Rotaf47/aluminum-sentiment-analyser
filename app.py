@@ -395,42 +395,6 @@ def load_history_from_supabase(client: Client) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def rescore_existing_records(client: Client, history_df: pd.DataFrame) -> int:
-    """Recompute sentiment scores for historical rows stored in Supabase."""
-    if history_df.empty:
-        return 0
-
-    analyzer = SentimentIntensityAnalyzer()
-    updated_records = []
-
-    for _, row in history_df.iterrows():
-        scores = score_article(
-            analyzer,
-            str(row.get("title", "")),
-            str(row.get("summary", "")),
-        )
-        updated_records.append({
-            "published": row.get("published", ""),
-            "feed_source": row.get("feed_source", ""),
-            "title": row.get("title", ""),
-            "link": row.get("link", ""),
-            "summary": row.get("summary", ""),
-            "last_seen_at": row.get("last_seen_at"),
-            **scores,
-        })
-
-    try:
-        client.table(TABLE_NAME).upsert(
-            updated_records, on_conflict="link,title"
-        ).execute()
-    except APIError as exc:
-        print(f"[Supabase Rescore Upsert APIError] {exc}")
-        st.error(f"Failed to re-score existing records: {exc}")
-        return 0
-
-    return len(updated_records)
-
-
 def main():
     st.title("Google Alerts Commodity Sentiment Analyzer")
 
@@ -451,13 +415,6 @@ def main():
             st.session_state["last_sync_count"] = sync_to_supabase(client, fresh_df)
 
     df = load_history_from_supabase(client)
-
-    if st.sidebar.button("Re-score Historical Records"):
-        with st.spinner("Re-scoring existing Supabase records..."):
-            rescored_count = rescore_existing_records(client, df)
-            if rescored_count > 0:
-                st.sidebar.success(f"Re-scored {rescored_count} records.")
-                df = load_history_from_supabase(client)
 
     if df.empty:
         st.warning(
