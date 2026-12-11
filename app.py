@@ -16,10 +16,13 @@ TABLE_NAME = "commodity_alerts"
 
 RSS_FEEDS = {
     "feed_1": (
-        "https://www.google.com/alerts/feeds/11540807214122970254/3286269799739039044"
+        "https://www.google.com/alerts/feeds/11540807214122970254/14309132423426682872"
     ),
     "feed_2": (
-        "https://www.google.com/alerts/feeds/11540807214122970254/14309132423426682872"
+        "https://www.google.com/alerts/feeds/11540807214122970254/3286269799739039044"
+    ),
+    "feed_3": (
+        "https://www.google.com/alerts/feeds/11540807214122970254/5817282346376961884"
     ),
 }
 
@@ -237,7 +240,7 @@ def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
 
     df = pd.DataFrame(rows)
     if not df.empty:
-        # Remove duplicate articles appearing across both alert feeds
+        # Remove duplicate articles appearing across alert feeds
         df = df.drop_duplicates(subset=["link", "title"], keep="first").reset_index(
             drop=True
         )
