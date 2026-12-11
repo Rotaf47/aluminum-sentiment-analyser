@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import html
 import re
 from urllib.parse import parse_qs, urlsplit
+
 from bs4 import BeautifulSoup
 import feedparser
 import pandas as pd
@@ -27,48 +28,48 @@ RSS_FEEDS = {
     ),
 }
 
-# Positive for aluminum prices (tighter supply / stronger demand)
-SHORTAGE_POSITIVE_TERMS = {
-    "shortage": 1.6,
-    "shortages": 1.6,
-    "deficit": 1.5,
-    "tight supply": 1.5,
-    "supply crunch": 1.6,
-    "supply squeeze": 1.5,
+# Positive for Aluminum price: supply tightness, shortages, production cuts, rising demand
+BULLISH_TERMS = {
+    "surge": 1.5,
+    "soar": 1.5,
+    "rally": 1.5,
+    "rebound": 1.2,
+    "shortage": 1.8,
+    "shortages": 1.8,
+    "deficit": 1.6,
+    "tight supply": 1.6,
     "smelter cut": 1.6,
     "smelter cuts": 1.6,
-    "production cut": 1.5,
-    "production cuts": 1.5,
-    "outage": 1.4,
-    "surge": 1.4,
-    "soar": 1.4,
-    "rally": 1.4,
-    "rebound": 1.2,
-    "curb": 1.1,
+    "curb": 1.2,
+    "curbs": 1.2,
     "demand rise": 1.2,
 }
 
-# Negative for aluminum prices (oversupply / surplus / weaker demand)
-OVERSUPPLY_NEGATIVE_TERMS = {
-    "oversupply": -1.6,
-    "over-supply": -1.6,
-    "surplus": -1.5,
-    "glut": -1.6,
-    "excess supply": -1.5,
-    "weak demand": -1.5,
+# Negative for Aluminum price: oversupply, gluts, surpluses, weak demand, price drops
+BEARISH_TERMS = {
     "plunge": -1.6,
     "slump": -1.5,
     "tumble": -1.5,
     "drop": -1.0,
     "fall": -1.0,
+    "oversupply": -1.8,
+    "over-supply": -1.8,
+    "surplus": -1.5,
+    "glut": -1.7,
+    "weak demand": -1.5,
     "slowdown": -1.2,
     "tariff": -1.1,
+    "tariffs": -1.1,
 }
 
+LABEL_SHORTAGE_POSITIVE = "Shortage / Positive"
+LABEL_OVERSUPPLY_NEGATIVE = "Oversupply / Negative"
+LABEL_NEUTRAL = "Neutral"
+
 SENTIMENT_COLORS = {
-    "Shortage / Positive": "#16a34a",
-    "Oversupply / Negative": "#dc2626",
-    "Neutral": "#64748b",
+    LABEL_SHORTAGE_POSITIVE: "#16a34a",
+    LABEL_OVERSUPPLY_NEGATIVE: "#dc2626",
+    LABEL_NEUTRAL: "#64748b",
 }
 
 
@@ -89,29 +90,33 @@ def unwrap_google_url(url: str) -> str:
 
 
 def _contains_term(text: str, term: str) -> bool:
-    pattern = r"\b" + r"\s+".join(re.escape(part) for part in term.split()) + r"\b"
+    """Match whole words or multi-word phrases case-insensitively."""
+    pattern = r"\b" + r"\s+".join(re.escape(part) for part in term.lower().split()) + r"\b"
     return re.search(pattern, text) is not None
 
 
 def score_commodity_bias(text: str) -> float:
-    """Compute a domain adjustment (-0.35 to +0.35) for aluminum price direction."""
+    """Compute a small domain adjustment (-0.35 to +0.35) for aluminum price tone."""
     lowered = text.lower()
     raw_adjustment = 0.0
-    for term, weight in SHORTAGE_POSITIVE_TERMS.items():
+
+    for term, weight in BULLISH_TERMS.items():
         if _contains_term(lowered, term):
             raw_adjustment += weight * 0.1
-    for term, weight in OVERSUPPLY_NEGATIVE_TERMS.items():
+
+    for term, weight in BEARISH_TERMS.items():
         if _contains_term(lowered, term):
             raw_adjustment += weight * 0.1
+
     return max(-0.35, min(0.35, raw_adjustment))
 
 
 def classify_sentiment(compound_score: float) -> str:
     if compound_score >= 0.05:
-        return "Shortage / Positive"
+        return LABEL_SHORTAGE_POSITIVE
     if compound_score <= -0.05:
-        return "Oversupply / Negative"
-    return "Neutral"
+        return LABEL_OVERSUPPLY_NEGATIVE
+    return LABEL_NEUTRAL
 
 
 def render_segmented_circle_stat(sentiment_counts: pd.DataFrame) -> None:
