@@ -68,6 +68,7 @@ SHORTAGE_POSITIVE_TERMS = {
     "falling inventories": 1.8,
     "stockpile decline": 1.8,
     "decline in stockpiles": 1.8,
+    "demand surge": 1.6,
     "surge": 0.8,
     "soar": 0.8,
     "rally": 0.8,
@@ -93,7 +94,6 @@ OVERSUPPLY_NEGATIVE_TERMS = {
     "smelter restart": -1.8,
     "restarts": -1.4,
     "weak demand": -1.5,
-    "slowdown": -1.2,
 }
 
 SHORTAGE_NEGATIONS = (
@@ -124,7 +124,8 @@ def clean_html(raw_html: str) -> str:
         return ""
     text = BeautifulSoup(raw_html, "html.parser").get_text(" ", strip=True)
     text = re.split(
-        r"\bMore analyses\b|\b\d+\s+(?:hour|day|minute)s?\s+ago\b", text
+        r"\bSummary by\b|\bMore analyses\b|\b\d+\s+(?:hour|day|minute)s?\s+ago\b|\b[A-Z][a-zA-Z0-9&.'-]+\s*·",
+        text,
     )[0]
     return " ".join(text.split()).strip()
 
