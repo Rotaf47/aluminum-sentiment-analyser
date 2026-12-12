@@ -27,6 +27,7 @@ DISPLAY_COLUMNS = [
     "domain_boost",
     "link",
     "summary",
+    "first_seen_at",
     "last_seen_at",
 ]
 
@@ -455,6 +456,7 @@ def sync_to_supabase(client: Client, fresh_df: pd.DataFrame) -> int:
     now_iso = datetime.now(timezone.utc).isoformat()
     records = fresh_df.to_dict(orient="records")
     for rec in records:
+        rec.setdefault("first_seen_at", now_iso)
         rec["last_seen_at"] = now_iso
 
     try:
@@ -521,8 +523,8 @@ def main():
         )
         return
 
-    avg_score = df["final_score"].mean()
-    overall_label = classify_sentiment(avg_score)
+    avg_score = float(df["final_score"].mean())
+    overall_label = classify_sentiment(avg_score, domain_boost=avg_score)
 
     st.caption(
         f"Latest run processed {st.session_state.get('last_sync_count', 0)} feed items; "
@@ -582,6 +584,7 @@ def main():
             "domain_boost": st.column_config.NumberColumn("Domain Boost", format="%.4f"),
             "link": st.column_config.LinkColumn("Article Link", display_text="Open"),
             "summary": st.column_config.TextColumn("Summary"),
+            "first_seen_at": st.column_config.TextColumn("First Seen (UTC)"),
             "last_seen_at": st.column_config.TextColumn("Last Seen (UTC)"),
         },
     )
