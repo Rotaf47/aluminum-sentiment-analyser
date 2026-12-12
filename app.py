@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 import html
 import re
 from urllib.parse import parse_qs, urlsplit
@@ -104,9 +105,14 @@ OVERSUPPLY_NEGATIVE_TERMS = {
     "slashes cost": -2.0,
     "lower cost": -1.6,
     "lower costs": -1.6,
-    "scrap export duty": -1.5,
-    "export duty": -1.5,
 }
+
+# Trade/policy terms that alone don't indicate physical shortage or oversupply
+POLICY_NEUTRAL_TERMS = (
+    "export duty",
+    "scrap export duty",
+    "import duty",
+)
 
 SHORTAGE_NEGATIONS = (
     "no shortage",
@@ -122,6 +128,11 @@ SHORTAGE_NEGATIONS = (
     "amid oversupply",
     "amid surplus",
 )
+
+STOPWORDS = {
+    "the", "a", "an", "and", "or", "to", "of", "in", "on", "for",
+    "with", "as", "at", "by", "from", "is", "are", "was", "were",
+}
 
 SENTIMENT_COLORS = {
     "Shortage / Positive": "#16a34a",
@@ -151,6 +162,60 @@ def unwrap_google_url(url: str) -> str:
     return target[0] if target else url
 
 
+def normalize_headline(title: str) -> str:
+    """Normalize headlines to detect exact and near-duplicate stories across feeds."""
+    text = clean_html(title).lower()
+    # Strip trailing publisher name after separator
+    text = re.sub(r"\s+[|\-—]\s+[a-z0-9&.'\s]+$", "", text)
+    # Strip ellipses or trailing incomplete conjunctions
+    text = re.sub(r"\.{2,}|…|\b(?:as|and|or|to|for|with|in|of)\s*$", "", text).strip()
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    tokens = [w for w in text.split() if w not in STOPWORDS]
+    return " ".join(tokens)
+
+
+def _is_similar_headline(norm_a: str, norm_b: str) -> bool:
+    """Return True if two normalized headlines likely describe the same story."""
+    if not norm_a or not norm_b:
+        return False
+    if norm_a == norm_b:
+        return True
+    tokens_a = set(norm_a.split())
+    tokens_b = set(norm_b.split())
+    if not tokens_a or not tokens_b:
+        return False
+    jaccard = len(tokens_a & tokens_b) / len(tokens_a | tokens_b)
+    seq_ratio = SequenceMatcher(None, norm_a, norm_b).ratio()
+    return jaccard >= 0.65 or (jaccard >= 0.50 and seq_ratio >= 0.72)
+
+
+def deduplicate_entries(df: pd.DataFrame) -> pd.DataFrame:
+    """Remove exact URL/title duplicates and near-duplicate headlines."""
+    if df.empty:
+        return df
+
+    working = df.drop_duplicates(subset=["link", "title"], keep="first").copy()
+    working["_norm_title"] = working["title"].apply(normalize_headline)
+
+    # First drop exact normalized headline matches
+    working = working.drop_duplicates(subset=["_norm_title"], keep="first").reset_index(
+        drop=True
+    )
+
+    # Next drop near-duplicate headlines while keeping the first occurrence
+    keep_indices = []
+    kept_norms = []
+    for idx, norm_title in enumerate(working["_norm_title"]):
+        if any(_is_similar_headline(norm_title, prev) for prev in kept_norms):
+            continue
+        keep_indices.append(idx)
+        kept_norms.append(norm_title)
+
+    return working.iloc[keep_indices].drop(columns=["_norm_title"]).reset_index(
+        drop=True
+    )
+
+
 def _contains_term(text: str, term: str) -> bool:
     """Match whole words/phrases so substrings like 'curb' don't match 'curbside'."""
     pattern = r"\b" + re.escape(term) + r"\b"
@@ -165,6 +230,19 @@ def score_commodity_bias(title: str, summary: str) -> float:
 
     # Ignore off-topic items without relevant aluminum/alumina/smelter/mill/LME context
     if not any(_contains_term(combined, metal) for metal in RELEVANT_METAL_TERMS):
+        return 0.0
+
+    # Keep trade-duty headlines neutral unless explicit supply/price terms are present
+    has_policy_term = any(_contains_term(combined, term) for term in POLICY_NEUTRAL_TERMS)
+    has_explicit_balance_term = any(
+        _contains_term(combined, term)
+        for term in (
+            "shortage", "deficit", "tight supply", "supply crunch", "squeeze",
+            "oversupply", "surplus", "glut", "excess supply", "weak demand",
+            "prices decline", "price decline", "prices fall", "prices drop",
+        )
+    )
+    if has_policy_term and not has_explicit_balance_term:
         return 0.0
 
     has_negated_shortage = any(phrase in combined for phrase in SHORTAGE_NEGATIONS)
@@ -359,12 +437,7 @@ def analyze_feeds(feeds: dict[str, str]) -> pd.DataFrame:
             })
 
     df = pd.DataFrame(rows)
-    if not df.empty:
-        df = df.drop_duplicates(subset=["link", "title"], keep="first").reset_index(
-            drop=True
-        )
-
-    return df
+    return deduplicate_entries(df)
 
 
 @st.cache_resource
@@ -416,7 +489,8 @@ def load_history_from_supabase(client: Client) -> pd.DataFrame:
         return pd.DataFrame()
 
     rows = response.data or []
-    return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    return deduplicate_entries(df)
 
 
 def main():
