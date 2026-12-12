@@ -74,7 +74,7 @@ SHORTAGE_POSITIVE_TERMS = {
     "rally": 0.8,
 }
 
-# Negative = Oversupply / rising output / new capacity
+# Negative = Oversupply / rising output / new capacity / falling prices or buyer costs
 OVERSUPPLY_NEGATIVE_TERMS = {
     "oversupply": -2.4,
     "surplus": -2.2,
@@ -94,6 +94,18 @@ OVERSUPPLY_NEGATIVE_TERMS = {
     "smelter restart": -1.8,
     "restarts": -1.4,
     "weak demand": -1.5,
+    "prices decline": -2.2,
+    "price decline": -2.2,
+    "prices fall": -2.0,
+    "prices drop": -2.0,
+    "prices slip": -1.6,
+    "weak benchmarks": -1.8,
+    "slash cost": -2.0,
+    "slashes cost": -2.0,
+    "lower cost": -1.6,
+    "lower costs": -1.6,
+    "scrap export duty": -1.5,
+    "export duty": -1.5,
 }
 
 SHORTAGE_NEGATIONS = (
@@ -171,6 +183,13 @@ def score_commodity_bias(title: str, summary: str) -> float:
         for term, weight in OVERSUPPLY_NEGATIVE_TERMS.items():
             if _contains_term(text_part, term):
                 raw_adjustment += weight * part_weight
+
+    # Dampen secondary "tight supply" mentions when headline reports price/cost drops
+    headline_drop_terms = ("decline", "fall", "drop", "slip", "slash", "slashes")
+    if any(_contains_term(title_clean, t) for t in headline_drop_terms) and _contains_term(
+        summary_clean, "tight supply"
+    ):
+        raw_adjustment -= 2.5
 
     if "to ease" in combined or "to a surplus" in combined:
         raw_adjustment -= 2.5
